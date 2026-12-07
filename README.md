@@ -8,7 +8,7 @@ SherdCluster groups pottery sherds using exterior and interior photographs. To r
 
 ## Reproduce the paper result
 
-Tested on Linux with Python 3.10 and an RTX 4090. Weights and features are in a private Hugging Face repository. You need an account with read access from the repository owner. [Model repository](https://huggingface.co/Mwk19990801/SherdCluster)
+Tested on Linux with Python 3.10 and an RTX 4090. Weights and features are publicly available on Hugging Face. [Model repository](https://huggingface.co/Mwk19990801/SherdCluster)
 
 ```bash
 git clone https://github.com/WenkMa/SherdCluster.git
@@ -18,7 +18,6 @@ source .venv/bin/activate
 python -m pip install torch==2.5.0 torchvision==0.20.0 --index-url https://download.pytorch.org/whl/cu124
 python -m pip install -r requirements.txt
 
-hf auth login
 hf download Mwk19990801/SherdCluster features/paper-fused.npz --local-dir .
 grep '  features/paper-fused.npz$' reference/file-sha256.txt | sha256sum -c -
 python verify_fused.py --features features/paper-fused.npz --output runs/paper --expect paper

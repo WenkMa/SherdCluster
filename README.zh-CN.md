@@ -8,7 +8,7 @@ SherdCluster 根据陶片内外表面的照片组织拼合候选。复现论文�
 
 ## 复现论文结果
 
-已测试环境为 Linux、Python 3.10 和 RTX 4090。特征和权重位于私有仓库，下载前需要仓库所有者为你的 Hugging Face 账号授予读取权限。[模型仓库](https://huggingface.co/Mwk19990801/SherdCluster)
+已测试环境为 Linux、Python 3.10 和 RTX 4090。特征和权重可从 Hugging Face 公开下载。[模型仓库](https://huggingface.co/Mwk19990801/SherdCluster)
 
 ```bash
 git clone https://github.com/WenkMa/SherdCluster.git
@@ -18,7 +18,6 @@ source .venv/bin/activate
 python -m pip install torch==2.5.0 torchvision==0.20.0 --index-url https://download.pytorch.org/whl/cu124
 python -m pip install -r requirements.txt
 
-hf auth login
 hf download Mwk19990801/SherdCluster features/paper-fused.npz --local-dir .
 grep '  features/paper-fused.npz$' reference/file-sha256.txt | sha256sum -c -
 python verify_fused.py --features features/paper-fused.npz --output runs/paper --expect paper
