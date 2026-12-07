@@ -1,0 +1,6 @@
+/features/
+/weights/
+/data/images/
+/runs/
+/assets/
+__pycache__/

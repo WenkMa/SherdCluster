@@ -1,5 +1,7 @@
 # SherdCluster Reproducibility
 
+**Looking for the manuscript result (0.6857 / 180 / 14,091 / 13)?** Use the [paper release and reproduction instructions](paper/README.md). The instructions below reproduce the earlier domain-only baseline.
+
 English | [简体中文](README.zh-CN.md)
 
 This repository provides code and data to reproduce the SherdCluster method for archaeological pottery sherd clustering.

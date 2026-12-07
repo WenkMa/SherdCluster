@@ -1,5 +1,7 @@
 # SherdCluster 复现说明
 
+**复现手稿主结果（0.6857 / 180 / 14,091 / 13）请使用[论文版代码与权重说明](paper/README.md)。** 以下为早期领域描述符基线。
+
 [English](README.md) | 简体中文
 
 本仓库提供用于复现 SherdCluster 考古陶片聚类方法的代码和数据。

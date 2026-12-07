@@ -1,0 +1,4 @@
+{
+  "paper": {"nAUC": 0.6857, "retained_pairs": 180, "potential_trials": 14091, "max_cluster_size": 13},
+  "independent": {"nAUC": 0.6885, "retained_pairs": 184, "potential_trials": 14959, "max_cluster_size": 12}
+}

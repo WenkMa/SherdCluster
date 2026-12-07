@@ -1,0 +1,5 @@
+c4ab36d3464fd9634d8e5f07f4d7baff9a90c14d3c8d9885e0cb9c7d17ea0409  h690-encoders.tar
+257be70d1d100b5af1ba1ecba016557514b2ed739ff058cc5a7d7f112a9e86f6  h690-fused-features.tar
+c2062ecdd9d3c8f691351df3fa7c2f984150bb82e08a65896e9cbedf0fb21c2a  dinov2-giant.tar.part-00
+3849d8995356f0d245d9e0d74defdd66759ea763a1f6b4416a5e46d24529ca9f  dinov2-giant.tar.part-01
+5dc162ed0a24d4dceefc700524b0d669d333fdb29869ce9bbb8d7078c1a5299b  dinov2-giant.tar.part-02
