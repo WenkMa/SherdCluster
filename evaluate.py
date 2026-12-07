@@ -46,9 +46,11 @@ def evaluate_retrieval(feature_path,pairs,device,cutoffs=(1,5,10),batch_size=64)
             for q,scores in zip(qs,mat):
                 scores[ix[q]]=-np.inf
                 order=np.argsort(-scores,kind='stable')
-                rr=np.empty(len(ids),np.int32);rr[order]=np.arange(1,len(ids)+1)
+                order=order[order!=ix[q]]
+                rr=np.full(len(ids),len(ids),np.int32);rr[order]=np.arange(1,len(order)+1)
                 best=min(int(rr[ix[t]]) for t in targets[q]);ranks.append(best)
                 details.append(dict(query_id=q,partners=';'.join(sorted(targets[q])),best_partner_rank=best,
+                                    partner_ranks=json.dumps({t:int(rr[ix[t]]) for t in sorted(targets[q])}),
                                     **{f'top_{j+1}':str(ids[n]) for j,n in enumerate(order[:10])}))
     result=dict(feature_file=str(feature_path),gallery_size=len(ids),query_count=len(queries),reference_pairs=len(pairs),
                 dimension=x.shape[1],self_excluded=True,tie_break='descending cosine, lexical sherd ID',
@@ -77,7 +79,7 @@ def evaluate_partition(path,pairs):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--features',type=Path,nargs='*');p.add_argument('--assignments',type=Path)
-    p.add_argument('--pairs',type=Path,default=Path('data/reference_pairs.csv'))
+    p.add_argument('--pairs',type=Path,default=Path(__file__).resolve().parent/'data/reference_pairs.csv')
     p.add_argument('--output',type=Path,required=True);p.add_argument('--device',default='cuda:0')
     a=p.parse_args()
     if not a.features and not a.assignments:p.error('Provide features and/or assignments')
@@ -87,7 +89,11 @@ def main():
         result['representation']=[]
         for path in a.features:
             r,d=evaluate_retrieval(path,pairs,a.device);result['representation'].append(r)
-            write_csv(a.output/(path.stem+'_queries.csv'),d);print(json.dumps(r),flush=True)
+            write_csv(a.output/(path.stem+'_queries.csv'),d)
+            ranks={row['query_id']:json.loads(row['partner_ranks']) for row in d}
+            write_csv(a.output/(path.stem+'_pair_ranks.csv'),[
+                dict(id_a=i,id_b=j,rank_b_given_a=ranks[i][j],rank_a_given_b=ranks[j][i]) for i,j in pairs])
+            print(json.dumps(r),flush=True)
     if a.assignments:
         r,d=evaluate_partition(a.assignments,pairs);result['clustering']=r
         write_csv(a.output/'reference_pair_outcomes.csv',d);print(json.dumps(r),flush=True)

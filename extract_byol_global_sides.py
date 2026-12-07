@@ -15,6 +15,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
 from torchvision import models
+from backbone_factory import make_encoder, FEATURE_DIMS
 
 from global_sides_transforms import evaluation_transform, preprocessing_description
 
@@ -56,7 +57,7 @@ def file_hash(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, default=Path("weights/sherdcluster_epoch15.pt"))
+    parser.add_argument("--checkpoint", type=Path, default=Path("weights/resnet50_epoch15.pt"))
     parser.add_argument("--image-dir", default=Path("data/images"), type=Path, help="Directory containing ID_exterior.png / ID_interior.png")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--device", default="cuda:0", help="cuda:0 or cpu")
@@ -84,8 +85,9 @@ def main():
         raise ValueError("Image size must be at least 64")
     state = checkpoint["model_state_dict"]
     encoder_state = {k.removeprefix("online_encoder."): v for k, v in state.items() if k.startswith("online_encoder.")}
-    encoder = models.resnet50(weights=None)
-    encoder.fc = nn.Identity()
+    backbone = config["backbone"]
+    feature_dim = FEATURE_DIMS[backbone]
+    encoder = make_encoder(backbone)
     encoder.load_state_dict(encoder_state, strict=True)
     device = torch.device(args.device)
     encoder = encoder.to(device).eval()
@@ -105,7 +107,7 @@ def main():
         for step, (images, ids) in enumerate(loader, start=1):
             images = images.to(device, non_blocking=True)
             batch = len(images)
-            features = F.normalize(encoder(images.flatten(0, 1)), dim=1).reshape(batch, 2, 2048)
+            features = F.normalize(encoder(images.flatten(0, 1)), dim=1).reshape(batch, 2, feature_dim)
             if not torch.isfinite(features).all() or torch.any(torch.linalg.vector_norm(features, dim=2) == 0):
                 raise ValueError("Invalid BYOL descriptor")
             descriptions.append(features.cpu().numpy())
@@ -117,7 +119,9 @@ def main():
     metadata = {
         "checkpoint": str(args.checkpoint), "checkpoint_epoch": checkpoint_epoch,
         "checkpoint_sha256": file_hash(args.checkpoint),
-        "encoder": "frozen BYOL online ResNet50 backbone; no projection head",
+        "encoder": f"frozen {backbone} backbone; no projection head",
+        "feature_dim": feature_dim,
+        "encoder_parameters": sum(p.numel() for p in encoder.parameters()),
         "image_dir": str(image_dir), "samples": len(sample_ids),
         "excluded_unpaired": dataset.excluded_unpaired,
         "preprocessing": preprocessing_description(image_size, preprocessing),

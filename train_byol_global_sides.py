@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pure BYOL: three independent geometric views per side, two separate losses."""
+"""Paired BYOL with default three-view training and optional view ablations."""
 from __future__ import annotations
 
 
@@ -18,9 +18,12 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from torchvision import models, transforms
+from backbone_factory import make_encoder, FEATURE_DIMS, WEIGHT_NAMES
 
 from extract_byol_global_sides import PairedSurfaces
 from global_sides_transforms import FullGlobalViews, evaluation_transform, preprocessing_description
+from single_operation_views import SingleOperationViews, VIEW_NAMES
+from data_manifest import verified_cached_signature
 
 
 class ColorPreservingViews:
@@ -76,31 +79,33 @@ class MLP(nn.Module):
 
 
 def separate_side_losses(prediction, target):
-    """B x 2 sides x 3 views x D; six directed pairs on each physical side."""
-    if prediction.shape != target.shape or prediction.ndim != 4 or prediction.shape[1:3] != (2, 3):
-        raise ValueError("Expected matching B x 2 x 3 x D predictions and targets")
+    """B x 2 sides x V views x D; mean over V*(V-1) directed pairs per surface."""
+    if prediction.shape != target.shape or prediction.ndim != 4 or (prediction.shape[1] != 2 or prediction.shape[2] < 2):
+        raise ValueError("Expected matching B x 2 x V x D predictions and targets")
     # All reductions stay in FP32, including when the encoder uses autocast.
     with torch.autocast(device_type=prediction.device.type, enabled=False):
         p = F.normalize(prediction.float(), dim=-1)
         t = F.normalize(target.detach().float(), dim=-1)
         distances = 2 - 2 * (p @ t.transpose(-1, -2))
-        off_diagonal = ~torch.eye(3, device=p.device, dtype=torch.bool)
+        off_diagonal = ~torch.eye(prediction.shape[2], device=p.device, dtype=torch.bool)
         losses = distances[:, :, off_diagonal].mean(dim=(0, 2))
     return {"loss": losses.sum(), "exterior_loss": losses[0], "interior_loss": losses[1]}
 
 
 class PairedGlobalBYOL(nn.Module):
-    def __init__(self, hidden_dim=4096, projection_dim=256, imagenet=False):
+    def __init__(self, hidden_dim=4096, projection_dim=256, imagenet=False, backbone="resnet50"):
+        if imagenet: raise ValueError("Load explicit recorded weights instead")
         super().__init__()
-        self.online_encoder = models.resnet50(weights=models.ResNet50_Weights.IMAGENET1K_V2 if imagenet else None)
-        self.online_encoder.fc = nn.Identity()
-        self.online_projector = MLP(2048, hidden_dim, projection_dim)
+        self.feature_dim = FEATURE_DIMS[backbone]
+        self.online_encoder = make_encoder(backbone)
+        self.online_projector = MLP(self.feature_dim, hidden_dim, projection_dim)
         self.online_predictor = MLP(projection_dim, hidden_dim, projection_dim)
         self.target_encoder = deepcopy(self.online_encoder).requires_grad_(False)
         self.target_projector = deepcopy(self.online_projector).requires_grad_(False)
         self.frozen_names = []
 
     def freeze_through(self, stage):
+        if stage != "none": raise ValueError("Backbone comparison requires full-parameter finetuning")
         self.frozen_names = [] if stage == "none" else ["conv1", "bn1"]
         if stage not in ("none", "stem"):
             self.frozen_names += [f"layer{i}" for i in range(1, int(stage[-1]) + 1)]
@@ -119,28 +124,28 @@ class PairedGlobalBYOL(nn.Module):
         return self
 
     def side_predictions(self, views):
-        if views.ndim != 5 or views.shape[1:3] != (3, 3):
-            raise ValueError("Expected B x 3 views x 3 channels x H x W")
-        b = len(views)
+        if views.ndim != 5 or (views.shape[1] < 2 or views.shape[2] != 3):
+            raise ValueError("Expected B x V views x 3 channels x H x W")
+        b, n_views = views.shape[:2]
         flat = views.flatten(0, 1)
-        features = self.online_encoder(flat).reshape(b, 3, -1)
+        features = self.online_encoder(flat).reshape(b, n_views, -1)
         prediction = torch.stack([self.online_predictor(self.online_projector(features[:, v]))
-                                  for v in range(3)], dim=1)
+                                  for v in range(n_views)], dim=1)
         with torch.no_grad():
-            target_features = self.target_encoder(flat).reshape(b, 3, -1)
-            target = torch.stack([self.target_projector(target_features[:, v]) for v in range(3)], dim=1)
+            target_features = self.target_encoder(flat).reshape(b, n_views, -1)
+            target = torch.stack([self.target_projector(target_features[:, v]) for v in range(n_views)], dim=1)
         return prediction, target
 
     def forward_side(self, views):
         prediction, target = self.side_predictions(views)
         # Duplicate only the small head outputs to reuse the checked side-loss
-        # reduction. Return one side's six directed-pair mean, not the sum.
+        # reduction. Return one side's directed-pair mean, not the sum.
         return separate_side_losses(prediction[:, None].expand(-1, 2, -1, -1),
                                     target[:, None].expand(-1, 2, -1, -1))["exterior_loss"]
 
     def forward(self, views):
-        if views.ndim != 6 or views.shape[1:4] != (2, 3, 3):
-            raise ValueError("Expected B x 2 sides x 3 views x 3 channels x H x W")
+        if views.ndim != 6 or (views.shape[1] != 2 or views.shape[2] < 2 or views.shape[3] != 3):
+            raise ValueError("Expected B x 2 sides x V views x 3 channels x H x W")
         pairs = [self.side_predictions(views[:, side]) for side in range(2)]
         prediction = torch.stack([p for p, _ in pairs], dim=1)
         target = torch.stack([t for _, t in pairs], dim=1)
@@ -190,7 +195,7 @@ def monitor(model, dataset, device, count):
                 with Image.open(dataset.image_dir / f"{sample_id}_{side}.png") as image:
                     images.append(transform(image.convert("RGB") if dataset.preprocessing == "legacy" else image))
         feature = F.normalize(model.online_encoder(torch.stack(images).to(device)).float(), dim=-1)
-        outputs.append(feature.reshape(-1, 2, 2048).cpu())
+        outputs.append(feature.reshape(-1, 2, model.feature_dim).cpu())
     features = torch.cat(outputs)
     if not torch.isfinite(features).all() or torch.any(features.norm(dim=-1) < .99):
         raise FloatingPointError("Invalid monitored global features")
@@ -236,12 +241,13 @@ def restore_initialization_metadata(config, saved_config):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    p.add_argument("--backbone", choices=tuple(FEATURE_DIMS), required=True)
     p.add_argument("--image-dir", type=Path, default=Path("data/images"))
     p.add_argument("--init-checkpoint", type=Path, help="Optional continued training; default starts from ImageNet IMAGENET1K_V2")
     p.add_argument("--resume", type=Path)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--epochs", type=int, default=100)
-    p.add_argument("--batch-size", type=int, default=32, help="Sherds per batch; six augmented images per sherd")
+    p.add_argument("--batch-size", type=int, default=32, help="Sherds per batch; 2*V surface views per sherd")
     p.add_argument("--image-size", type=int, default=320)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--backbone-lr", type=float, default=1e-4, help="Separate backbone LR; --lr then sets the MLP LR")
@@ -262,7 +268,15 @@ def main():
     p.add_argument("--stop-after-epoch", type=int, default=15,
                    help="Stop at this epoch while retaining the --epochs cosine schedule (historical horizon: 100)")
     p.add_argument("--imagenet-weights", type=Path, default=Path("weights/resnet50_imagenet1k_v2.pth"))
+    p.add_argument("--configuration", choices=tuple(VIEW_NAMES), default=None,
+                   help="Optional single-operation ablation; omit to retain original three-view policy")
+    p.add_argument("--rotation-degrees", type=float, default=90.)
+    p.add_argument("--crop-min", type=float, default=.5)
+    p.add_argument("--flip-axis", choices=("horizontal", "vertical", "random"), default="random")
+    p.add_argument("--input-manifest", type=Path, help="Optional validated preflight content hash")
     args = p.parse_args()
+    if args.configuration and args.view_policy != "full_global":
+        p.error("Single-operation ablations require --view-policy full_global")
     if not 0 < args.stop_after_epoch <= args.epochs:
         raise ValueError("stop-after-epoch must lie within the cosine schedule horizon")
     if (args.epochs < 1 or args.batch_size < 2 or args.image_size < 64 or args.workers < 0
@@ -281,18 +295,27 @@ def main():
     torch.set_num_threads(2)
     device = torch.device(args.device)
     dataset = PairedTrainingSurfaces(args.image_dir, args.image_size, args.limit, args.view_policy)
+    n_views = 3
+    if args.configuration:
+        dataset.transform = SingleOperationViews(args.image_size, args.configuration,
+            args.rotation_degrees, args.crop_min, args.flip_axis)
+        n_views = len(VIEW_NAMES[args.configuration])
     if len(dataset) < args.batch_size:
         raise ValueError("At least one complete batch is required")
+    print(f"Checking input integrity for {len(dataset)} paired sherds (CPU only)", flush=True)
+    input_sha256 = verified_cached_signature(dataset, args.input_manifest) if args.input_manifest else input_signature(dataset)
     source = args.resume or args.init_checkpoint
     checkpoint = torch.load(source, map_location="cpu", weights_only=False, mmap=True) if source else None
     protocol = "paired-global-legacy-byol-v1" if args.view_policy == "legacy" else "paired-global-full-view-byol-v2"
+    if args.configuration:
+        protocol = "paired-single-operation-multiview-v1"
     if args.resume and (checkpoint.get("config") or {}).get("training_protocol") != protocol:
         raise ValueError("--resume requires a checkpoint with the same paired BYOL view policy")
     # Initialize from the bundled weights, without downloading or using external caches.
-    model = PairedGlobalBYOL(imagenet=False)
+    model = PairedGlobalBYOL(imagenet=False, backbone=args.backbone)
     if source is None:
         init = torch.load(args.imagenet_weights, map_location="cpu", weights_only=True)
-        init = {k: v for k, v in init.items() if not k.startswith("fc.")}
+        init = {k: v for k, v in init.items() if not k.startswith(("fc.", "classifier."))}
         model.online_encoder.load_state_dict(init, strict=True)
         model.target_encoder.load_state_dict(init, strict=True)
     if checkpoint:
@@ -310,10 +333,22 @@ def main():
                   input_signature_format="sha256_file_contents_v1", labels_read=False, edge_features_used=False, feature_fusion="direct normalized-block concatenation",
                   loss="exterior six-pair mean + interior six-pair mean; no cross-side positives",
                   target_bn="own running statistics in train mode; parameter EMA only",
-                  initialization="continued BYOL checkpoint" if args.init_checkpoint else "ImageNet IMAGENET1K_V2",
+                  initialization="continued BYOL checkpoint" if args.init_checkpoint else WEIGHT_NAMES[args.backbone],
+                  backbone_feature_dim=model.feature_dim,
+                  encoder_parameters=sum(p.numel() for p in model.online_encoder.parameters()),
+                  online_trainable_parameters=sum(p.numel() for p in model.parameters() if p.requires_grad),
                   init_checkpoint_sha256=(file_hash(args.init_checkpoint) if args.init_checkpoint and not args.resume else None),
                   train_ids_sha256=hashlib.sha256("\n".join(dataset.ids).encode()).hexdigest(),
-                  train_input_signature_sha256=input_signature(dataset))
+                  train_input_signature_sha256=input_sha256)
+    if args.configuration:
+        config.update(view_names=VIEW_NAMES[args.configuration],
+            loss=f"exterior {n_views*(n_views-1)}-pair mean + interior same; no cross-side positives")
+    else:
+        # Preserve the saved configuration schema of original training/checkpoints.
+        for key in ("configuration", "rotation_degrees", "crop_min", "flip_axis"):
+            config.pop(key)
+    if args.input_manifest is None:
+        config.pop("input_manifest")
     start = 0
     saved_initial_monitor = None
     if args.resume:
@@ -326,7 +361,7 @@ def main():
         for key, value in config.items():
             if key == "train_input_signature_sha256" and old_config.get("input_signature_format") == "historical_mtime_not_portable":
                 continue
-            if key not in ("output", "resume", "workers", "device", "image_dir", "stop_after_epoch", "imagenet_weights", "input_signature_format") and value != old_config.get(key, legacy_defaults.get(key)):
+            if key not in ("output", "resume", "workers", "device", "image_dir", "stop_after_epoch", "imagenet_weights", "input_signature_format", "input_manifest") and value != old_config.get(key, legacy_defaults.get(key)):
                 raise ValueError(f"Resume configuration mismatch: {key}")
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         scaler.load_state_dict(checkpoint["scaler_state_dict"])
@@ -357,7 +392,7 @@ def main():
     print("Learning rates:", {group.get("name", "online"): group.get("base_lr", args.lr)
                                for group in optimizer.param_groups}, flush=True)
     print("Excluded unpaired views:", {k: len(v) for k, v in dataset.excluded_unpaired.items()}, flush=True)
-    print(f"Paired sherds: {len(dataset)}; six images per sherd; {config['loss']}", flush=True)
+    print(f"Paired sherds: {len(dataset)}; {2*n_views} images per sherd; {config['loss']}", flush=True)
     print("Initial features:", initial_monitor, flush=True)
     for epoch in range(start, args.stop_after_epoch):
         loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, drop_last=True,

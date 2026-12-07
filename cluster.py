@@ -23,7 +23,17 @@ def graph_edges(scores,k,eta,mutual=True):
     neighbors=np.empty((n,k),dtype=np.int32)
     for i in range(n):
         row=np.array(scores[i]);row[i]=-np.inf
-        neighbors[i]=np.argsort(-row,kind='stable')[:k]
+        cutoff=np.partition(row,n-k)[n-k]
+        above=np.flatnonzero(row>cutoff)
+        # Equal scores at the boundary are resolved by ascending specimen ID.
+        tied=np.flatnonzero(row==cutoff)[:k-len(above)]
+        selected=np.concatenate([above,tied])
+        neighbors[i]=selected[np.lexsort((selected,-row[selected]))]
+    edges=edges_from_neighbors(scores,neighbors,eta,mutual)
+    return edges,neighbors
+
+
+def edges_from_neighbors(scores,neighbors,eta,mutual=True):
     sets=[set(map(int,row)) for row in neighbors]
     edges=set()
     for i,row in enumerate(neighbors):
@@ -32,7 +42,7 @@ def graph_edges(scores,k,eta,mutual=True):
             if not mutual or i in sets[j]:edges.add((min(i,j),max(i,j)))
     edges=[(i,j,float(scores[i,j])) for i,j in edges if scores[i,j]>=eta]
     edges.sort(key=lambda v:(-v[2],v[0],v[1]))
-    return edges,neighbors
+    return edges
 
 
 def merge_clusters(scores,edges,rho):
@@ -52,7 +62,7 @@ def merge_clusters(scores,edges,rho):
     return sorted((sorted(g) for g in members.values()),key=lambda g:g[0]),dict(decisions)
 
 
-def cluster(feature_path,output,device='cpu',k=10,eta=.5,rho=.55,mutual=True,collection_ids=None):
+def cluster(feature_path,output,device='cpu',k=3,eta=.6,rho=.55,mutual=True,collection_ids=None):
     output=Path(output);output.mkdir(parents=True,exist_ok=False)
     started=time.perf_counter();ids,x=load_features(feature_path)
     extras=[]
@@ -96,10 +106,10 @@ def cluster(feature_path,output,device='cpu',k=10,eta=.5,rho=.55,mutual=True,col
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--features',type=Path,default=Path('data/features/both_concat.npz'))
-    p.add_argument('--collection-ids',type=Path,help='Full collection manifest; absent descriptors remain singletons')
+    p.add_argument('--features',type=Path,required=True)
+    p.add_argument('--collection-ids',type=Path,default=Path(__file__).resolve().parent/'data/collection_ids.txt',help='Full collection manifest; absent descriptors remain singletons')
     p.add_argument('--output',type=Path,required=True);p.add_argument('--device',default='cuda:0')
-    p.add_argument('--k',type=int,default=10);p.add_argument('--eta',type=float,default=.50)
+    p.add_argument('--k',type=int,default=3);p.add_argument('--eta',type=float,default=.60)
     p.add_argument('--rho',type=float,default=.55);p.add_argument('--union-knn',action='store_true')
     p.add_argument('--no-all-pairs',action='store_true');a=p.parse_args()
     if a.k<1 or not -1<=a.eta<=1 or not -1<=a.rho<=1:p.error('Invalid clustering parameters')

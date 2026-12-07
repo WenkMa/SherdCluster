@@ -1,8 +1,6 @@
-__pycache__/
-*.pyc
+/features/
+/weights/
 /data/images/
-/outputs/*
-!/outputs/validation_20261115_112205/
-/weights/*.pt
-/weights/*.pth
-/data/features/*.npz
+/runs/
+/.cache/huggingface/
+__pycache__/
