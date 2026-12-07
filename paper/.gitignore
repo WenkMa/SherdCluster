@@ -2,5 +2,5 @@
 /weights/
 /data/images/
 /runs/
-/assets/
+/.cache/huggingface/
 __pycache__/

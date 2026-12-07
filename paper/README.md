@@ -11,16 +11,14 @@ The last three columns describe the partition at k = 3, η = 0.60 and ρ = 0.55.
 
 ## Rebuild both rows from the supplied descriptors
 
-Run the commands below **from the paper directory** on Linux. The tested environment uses Python 3.10, PyTorch 2.5.0 with CUDA 12.4 and an RTX 4090. Use a new output directory for each run. The feature-only route requires the feature archive and roughly 3 GiB of free working space.
+Run the commands below on Linux, starting at the GitHub repository root. The tested environment uses Python 3.10, PyTorch 2.5.0 with CUDA 12.4 and an RTX 4090. Use a new output directory for each run. The feature-only route downloads the two fused feature files and needs roughly 3 GiB of free working space.
 
 ```bash
 cd paper
 python -m pip install torch==2.5.0 torchvision==0.20.0 --index-url https://download.pytorch.org/whl/cu124
 python -m pip install -r requirements.txt
-mkdir -p assets
-gh release download h690-fused-v1 -R WenkMa/SherdCluster -p h690-fused-features.tar -D assets
-(cd assets && grep ' h690-fused-features.tar$' ../reference/asset-sha256.txt | sha256sum -c -)
-tar -xf assets/h690-fused-features.tar
+hf download Mwk19990801/SherdCluster-H690 --repo-type model --include 'features/*.npz' --local-dir .
+grep '  features/' reference/file-sha256.txt | sha256sum -c -
 python verify_fused.py --features features/paper-fused.npz --output runs/paper --expect paper
 python verify_fused.py --features features/independent-fused.npz --output runs/independent --expect independent
 ```
@@ -29,18 +27,24 @@ Each run rebuilds the reciprocal graph, merges the clusters, verifies all 251 pa
 
 ## From photographs and model weights
 
-Place the original PNG files in a flat directory. Pass its path using the `IMAGES` variable below. Each paired specimen has files such as `JD00001_exterior.png` and `JD00001_interior.png`. The parent repository README includes instructions for downloading the image dataset and preparing this directory. [Image dataset](https://huggingface.co/datasets/Mwk19990801/SherdCluster_images)
+The two Hub repositories serve different inputs. The [model repository](https://huggingface.co/Mwk19990801/SherdCluster-H690) hosts the weights, PCA and fused feature files. The [image dataset](https://huggingface.co/datasets/Mwk19990801/SherdCluster_images) hosts the specimen photographs. The model files use the directory layout expected by the code. All commands from here on run in `paper/`.
 
-Download the remaining assets into the same directory as the feature archive. For a manual download, select the same filenames from the GitHub Release. The three numbered parts reconstruct one DINOv2 archive. The checksums cover the archives and the unpacked model files.
+If you already have a flat directory of original PNGs, set `IMAGES` to its absolute path. Otherwise, download the dataset and expose the existing files in a flat directory. The following Linux commands create symbolic links and retain the downloaded files in their specimen-prefix directories. Use a new flat directory on first setup.
 
 ```bash
-gh release download h690-fused-v1 -R WenkMa/SherdCluster -p h690-encoders.tar -p 'dinov2-giant.tar.part-*' -D assets
-(cd assets && sha256sum -c ../reference/asset-sha256.txt)
-tar -xf assets/h690-encoders.tar
-cat assets/dinov2-giant.tar.part-{00,01,02} | tar -xf -
-sha256sum -c reference/file-sha256.txt
+DATASET_ROOT="$PWD/data/images/hub"
+export IMAGES="$PWD/data/images/flat"
+hf download Mwk19990801/SherdCluster_images --repo-type dataset --include 'images/*/*.png' --local-dir "$DATASET_ROOT"
+mkdir -p "$IMAGES"
+find "$DATASET_ROOT/images" -type f -name '*.png' -exec ln -s -t "$IMAGES" -- {} +
+```
 
-export IMAGES=/path/to/flat/sherd/images
+Download the weights directly into the paper directory. DINOv2 is distributed as one `model.safetensors` file.
+
+```bash
+hf download Mwk19990801/SherdCluster-H690 --repo-type model --include 'weights/*' --local-dir .
+grep '  weights/' reference/file-sha256.txt | sha256sum -c -
+
 export OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
 python inventory.py --image-dir "$IMAGES"
 python infer.py --image-dir "$IMAGES" --output runs/from-images/banks --devices cuda:0
@@ -64,6 +68,6 @@ Training starts from the supplied ImageNet V2 weights, uses seed 42, FP32 and ba
 
 ## 中文速查
 
-论文结果对应 `features/paper-fused.npz` 和 `weights/resnet50_epoch15.pt`。独立重训结果对应 `features/independent-fused.npz` 和 `weights/independent/resnet50_epoch15.pt`。仅核对表中四个数时，下载特征包并执行第一组命令即可。特征包内的两套数组均由对应权重提取；原始陶片照片由运行者通过本地目录提供。
+论文结果对应 `features/paper-fused.npz` 和 `weights/resnet50_epoch15.pt`。独立重训结果对应 `features/independent-fused.npz` 和 `weights/independent/resnet50_epoch15.pt`。仅核对表中四个数时，只需从 Hugging Face 模型仓库下载两份融合特征，并执行第一组命令。从原图提取特征时，通过 `IMAGES` 指定本地路径，或使用上面已有图像数据集的下载命令。
 
 The checked outputs for both checkpoints are available in [reference/paper](reference/paper) and [reference/independent](reference/independent). Each directory contains the 251 individual retention decisions and the evaluated fused clustering configurations.
